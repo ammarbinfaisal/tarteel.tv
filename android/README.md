@@ -27,8 +27,10 @@ same listing (unless you use Play App Signing with an upload key).
 ## Fullscreen verification (Digital Asset Links)
 
 `public/.well-known/assetlinks.json` must list the SHA-256 of every signing
-cert, or the app shows a browser URL bar. If you enable Play App Signing, add
-the "App signing key certificate" SHA-256 from Play Console to that file too.
+cert, or the app shows a browser URL bar. It lists two: Google Play's app
+signing key (`C1:DF:…:EB:D4`, used for Play installs; Play Console → Protected
+with Play → App signing) and this repo's upload key (`E0:64:…:5E:18`, used for
+the sideloaded APK).
 
 ## Regenerating
 
