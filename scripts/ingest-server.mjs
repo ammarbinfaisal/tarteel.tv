@@ -1,5 +1,15 @@
 import { ingestClip } from "../src/lib/server/ingestion.impl";
 import { deletePrefix } from "../src/lib/server/r2.impl";
+import {
+  abortIncomingUpload,
+  completeIncomingUpload,
+  createIncomingUpload,
+  deleteIncomingObject,
+  downloadIncomingObject,
+  incomingFileName,
+  isIncomingKey,
+  signIncomingParts,
+} from "../src/lib/server/incoming-upload.impl";
 import { db } from "../src/db/index";
 import { clips as clipsTable, clipVariants } from "../src/db/schema/clips";
 import { isAdminRequestAuthenticated } from "../src/lib/server/admin-session";
@@ -405,8 +415,22 @@ async function uploadToYouTube(videoPath, title, description) {
 // ---------------------------------------------------------------------------
 // Background job processor
 // ---------------------------------------------------------------------------
-async function processJob(job, videoPath, tempDir, clipIdForLock, opts) {
+async function processJob(job, videoPath, tempDir, clipIdForLock, opts, upload = null) {
   try {
+    if (upload) {
+      try {
+        job.step = "Finalizing upload...";
+        await completeIncomingUpload(upload.key, upload.uploadId, upload);
+        job.step = "Fetching upload...";
+        await downloadIncomingObject(upload.key, videoPath);
+      } catch (err) {
+        await abortIncomingUpload(upload.key, upload.uploadId);
+        throw err;
+      } finally {
+        await deleteIncomingObject(upload.key);
+      }
+    }
+
     job.step = "Transcoding & ingesting...";
     const clipId = await ingestClip(videoPath, {
       surah: opts.surah,
@@ -557,6 +581,45 @@ Bun.serve({
       return jsonResponse(req, job);
     }
 
+    // ----- Direct-to-storage uploads -----
+    // The browser starts a multipart upload, PUTs small parts straight to the
+    // bucket with presigned URLs, then posts the metadata to /ingest with the key.
+    if (url.pathname.startsWith("/ingest/uploads") && req.method === "POST") {
+      if (!isAdminRequestAuthenticated(req.headers)) {
+        return jsonResponse(req, { error: "Unauthorized" }, { status: 401 });
+      }
+
+      let body;
+      try {
+        body = await req.json();
+      } catch {
+        return jsonResponse(req, { error: "Invalid JSON body" }, { status: 400 });
+      }
+
+      try {
+        if (url.pathname === "/ingest/uploads") {
+          const upload = await createIncomingUpload({
+            fileName: body.fileName,
+            size: body.size,
+            contentType: body.contentType,
+          });
+          return jsonResponse(req, upload, { status: 201 });
+        }
+        if (url.pathname === "/ingest/uploads/parts") {
+          const urls = await signIncomingParts(body.key, body.uploadId, body.partNumbers);
+          return jsonResponse(req, { urls });
+        }
+        if (url.pathname === "/ingest/uploads/abort") {
+          await abortIncomingUpload(body.key, body.uploadId);
+          return jsonResponse(req, { ok: true });
+        }
+        return jsonResponse(req, { error: "Not found" }, { status: 404 });
+      } catch (err) {
+        console.error("Upload request failed:", err);
+        return jsonResponse(req, { error: err.message }, { status: 400 });
+      }
+    }
+
     if (url.pathname === "/ingest" && req.method === "POST") {
       if (!isAdminRequestAuthenticated(req.headers)) {
         return jsonResponse(req, { error: "Unauthorized" }, { status: 401 });
@@ -565,7 +628,21 @@ Bun.serve({
       try {
         const formData = await req.formData();
         const video = formData.get("video");
-        if (!video) throw new Error("No video file uploaded");
+        const uploadKey = formData.get("uploadKey");
+        let upload = null;
+        if (uploadKey) {
+          upload = {
+            key: uploadKey,
+            uploadId: formData.get("uploadId"),
+            size: Number(formData.get("uploadSize")),
+            partCount: Number(formData.get("uploadPartCount")),
+          };
+          if (!isIncomingKey(upload.key) || !upload.uploadId || !upload.size || !upload.partCount) {
+            throw new Error("Invalid upload reference");
+          }
+        } else if (!video || typeof video === "string") {
+          throw new Error("No video file uploaded");
+        }
 
         const surah = parseInt(formData.get("surah"));
         const ayahStart = parseInt(formData.get("ayahStart"));
@@ -587,27 +664,44 @@ Bun.serve({
         const clipIdForLock = `s${surah}_a${ayahStart}-${ayahEnd}__${reciterSlug}__${riwayah}__${translation}`;
 
         if (!acquireLock(clipIdForLock)) {
+          if (upload) {
+            await abortIncomingUpload(upload.key, upload.uploadId);
+            await deleteIncomingObject(upload.key);
+          }
           return jsonResponse(req, {
             success: false,
             error: `Clip ${clipIdForLock} is already being ingested`,
           }, { status: 409 });
         }
 
-        // Save video to temp dir synchronously, then process in background
-        const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "ingest-"));
-        const videoPath = path.join(tempDir, video.name);
-        await Bun.write(videoPath, video);
+        let tempDir;
+        let videoPath;
+        try {
+          tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "ingest-"));
+          if (upload) {
+            // Fetched from storage in the background job.
+            videoPath = path.join(tempDir, incomingFileName(upload.key));
+          } else {
+            // Legacy direct POST: save the file, then process in background.
+            videoPath = path.join(tempDir, path.basename(video.name) || "video");
+            await Bun.write(videoPath, video);
+          }
+        } catch (err) {
+          releaseLock(clipIdForLock);
+          if (tempDir) await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+          throw err;
+        }
 
         const job = createJob();
         job.status = "processing";
-        job.step = "Transcoding...";
+        job.step = upload ? "Finalizing upload..." : "Transcoding...";
         job.clipIdForLock = clipIdForLock;
 
         // Return job ID immediately — process in background
         processJob(job, videoPath, tempDir, clipIdForLock, {
           surah, ayahStart, ayahEnd, reciterSlug, reciterName,
           riwayah, translation, uploadTelegram, uploadYoutube,
-        });
+        }, upload);
 
         return jsonResponse(req, { jobId: job.id }, { status: 202 });
       } catch (err) {
