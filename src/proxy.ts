@@ -81,6 +81,6 @@ export const config = {
      * Track only public page navigations:
      * - Exclude /admin, /api, /_next, and static assets
      */
-    "/((?!admin|api|_next|favicon|manifest|apple-touch|robots|sitemap|sw|workbox|offline|icon|opengraph).*)",
+    "/((?!admin|api|_next|favicon|manifest|apple-touch|robots|sitemap|sw|workbox|offline|icon|opengraph|\.well-known).*)",
   ],
 };
