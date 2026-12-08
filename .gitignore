@@ -18,3 +18,14 @@ ingest-locks.db
 .vercel
 .env*.local
 tsconfig.tsbuildinfo
+
+# Android TWA (android/) — signing secrets and build output
+android/android.keystore
+android/keystore.env
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/*.apk
+android/*.aab
+android/*.idsig

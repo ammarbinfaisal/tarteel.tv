@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "tv.tarteel.app",
+      "sha256_cert_fingerprints": [
+        "E0:64:62:2F:BB:72:30:2B:37:77:17:0F:CD:DD:88:6E:0B:73:82:D1:5C:5E:BC:52:A8:BC:27:7D:86:18:5E:18"
+      ]
+    }
+  }
+]
