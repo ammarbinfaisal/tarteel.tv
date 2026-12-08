@@ -97,6 +97,12 @@ Required for CLI upload/delete/copy operations (R2 S3 API):
 Optional upload tuning:
 - `R2_UPLOAD_ATTEMPTS`, `R2_MAX_ATTEMPTS`, `R2_PART_SIZE_MB`, `R2_QUEUE_SIZE`
 
+Admin ingest uploads (`bun run ingest`, `/admin/ingest`):
+- The browser does not POST the video to the ingest server. It asks `POST /ingest/uploads` for a multipart upload under `incoming/`, PUTs ~1 MB parts straight to the bucket with presigned URLs from `POST /ingest/uploads/parts`, then posts the clip metadata to `POST /ingest` with the upload key. The ingest server completes the upload, downloads the file, deletes it from `incoming/` and runs the normal pipeline. Short per-part requests keep slow uploads clear of the proxy's 60 s request timeout and Cloudflare's 100 MB request cap.
+- `R2_PRESIGN_ENDPOINT`: public S3 endpoint for the presigned URLs when `R2_ENDPOINT` is internal (defaults to `R2_ENDPOINT`). The bucket needs a CORS rule allowing `PUT` from the admin origin.
+- `INGEST_UPLOAD_PART_MB`: part size, default 1.
+- A direct multipart `video` field on `POST /ingest` still works for scripts.
+
 ## Operational scripts
 
 - `bun run db:push`: create/update DB tables in your configured SQLite/Turso DB
